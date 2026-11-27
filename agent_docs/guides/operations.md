@@ -44,9 +44,9 @@ HTTP-сервис на Dokploy. Portainer-стека нет.
   Let's Encrypt, domainId `07YJHhPDevkTT4YcMvWe4`), порт 8765.
 - Источник: GitHub `rypMaH/yandex-ads-mcp`, ветка `codex/custom` (PR #1 смержен),
   сборка Dockerfile, финальный stage `production`. Автодеплой выключен.
-- Для версии с OAuth из запроса Docker запускает `http_server.py`. `/mcp` работает
-  по Streamable HTTP без хранения сессий, `/healthz` отвечает 204. Старый образ
-  использует `mcp-proxy==0.15.0` и поддерживает `/sse`.
+- Docker запускает `http_server.py`. `/mcp` работает по Streamable HTTP без
+  хранения сессий, `/healthz` внутри контейнера отвечает 204. Публичные маршруты
+  защищены Basic Auth. Версия подтверждена при [деплое OAuth](../development-history/2026-11-27-0933-deploy-remote-request-oauth.md).
 - Несекретный env (задан через MCP): `PUBLIC_HOST=yandex.riddler.agency`,
   `YD_CONFIRM=true`, `YD_LOG_LEVEL=INFO`.
 - В версии с OAuth из запроса Директ, Метрика и Аудитории берут токен из

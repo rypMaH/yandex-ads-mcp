@@ -11,12 +11,11 @@
 
 ## Сейчас
 
-В `codex/custom` реализована передача OAuth в запросе удалённого MCP. Директ,
-Метрика и Аудитории используют токен Codex, Wordstat использует настройки Cloud
-на сервере. Проверены офлайн-тесты, Docker и локальное подключение Codex.
-Релиз в Dokploy ожидает согласования. [Итерация](development-history/2026-11-27-0916-remote-request-oauth.md).
+В Dokploy развёрнут `db46e47` из `codex/custom`. Проверены живой MCP,
+обязательный OAuth-заголовок, Basic Auth на публичном маршруте и бесплатный
+запрос дерева регионов Wordstat. [Проверка деплоя](development-history/2026-11-27-0933-deploy-remote-request-oauth.md).
 
-Предыдущая запись (2026-11-27) — [слияние main](development-history/2026-11-27-0836-merge-upstream-main.md).
+Предыдущая запись (2026-11-27) — [реализация OAuth из запроса](development-history/2026-11-27-0916-remote-request-oauth.md).
 
 ## Что сделано
 
