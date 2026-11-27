@@ -6,11 +6,21 @@
 > проблемы»/«Следующие шаги». Snapshot, накопивший историю, перестаёт отвечать на свой вопрос —
 > история живёт в `development-history/`.
 
-**Статус:** стабильный релиз 1.3.0; удалённый HTTP-сервис развёрнут и проверен
-**Последнее обновление:** 2026-11-13
+**Статус:** стабильный релиз 1.3.0, удалённый HTTP-сервис развёрнут, стартер 2026.11.21.1
+**Последнее обновление:** 2026-11-27
+
+## Сейчас
+
+В `codex/custom` влит `origin/main` (`2728f21`), совпадающий с `master` родительского
+репозитория. Код маршрутизации аккаунтов и конфигурация HTTP-деплоя сохранены.
+[Проверка слияния](development-history/2026-11-27-0836-merge-upstream-main.md).
+
+Предыдущая запись ветки (2026-11-13) — [HTTP-деплой на Dokploy](development-history/2026-11-13-2234-remote-http-dokploy.md).
 
 ## Что сделано
 
+- 21.11.2026: обновлён стартер до 2026.11.21.1. Добавлены `/spec` и `spec-gate.sh`,
+  обновлены `/handoff`, гайды, README журналов, `AGENTS.md` и навигация.
 - 2026-11-13: удалённый HTTP-сервис развёрнут на Dokploy (`yandex.riddler.agency`,
   `netcup-vps`) и проверен: 401 без auth, handshake через Traefik, 152 инструмента,
   живое чтение кабинетов, confirm-гейт. PR #1 смержен в `codex/custom`, приложение
@@ -69,8 +79,9 @@
 - A CLIENT-type standalone Direct account remains unverified. The successful Metrica counter reads reported edit access. [Counter smoke results](development-history/2026-11-06-2024-yandex-oauth-counter-smoke.md)
 - `deploy.yml` из стартера намеренно не создан: удалённый сервис деплоится через Dokploy
   (Dockerfile, не Portainer-стек). Если появится Portainer-стек — включать по `agent_docs/guides/autodeploy.md`.
-- Хуки `state-freshness.sh` и `handoff-nudge.sh` оставлены выключенными; подключаются
+- Хуки `state-freshness.sh`, `handoff-nudge.sh` и `spec-gate.sh` оставлены выключенными. Подключаются
   осознанно по [гайду](guides/context-management.md).
+- В `.github/workflows/markdownlint.yml` пока нет проверки потолка в 300 строк.
 - Стартовые инварианты в `agent_docs/invariants.md` переписаны под проект по README
   и `test_safety.py`; владелец их не подтверждал.
 - Рутина-дозор не видит ответы на комментарий в чужом форке (GitHub API для сторонних
