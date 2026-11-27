@@ -961,6 +961,156 @@ async def check_service_discovery():
 
 asyncio.run(check_service_discovery())
 
+
+async def check_remote_oauth():
+    from http_server import create_app
+
+    print("== remote HTTP OAuth ==")
+    app = create_app("mcp.example.test")
+    token_header = "X-Yandex-OAuth-Token"
+    first, second = "caller-first", "caller-second"
+    cloud_key, folder_id = "server-cloud-key", "server-cloud-folder"
+    records = io.StringIO()
+    handler = logging.StreamHandler(records)
+    remote_catalog = []
+
+    async def respond(request):
+        await asyncio.sleep(0.001)  # Let other calls enter dispatch before responding.
+        credential = request.headers["Authorization"].split(" ", 1)[1]
+        if request.url.path.endswith("/reports"):
+            return httpx.Response(200, text=f"Clicks\n{credential}\n")
+        if request.url.host == "api-metrika.yandex.net":
+            return httpx.Response(403, text=f"Rejected {credential}")
+        if request.url.host == "searchapi.api.cloud.yandex.net":
+            return httpx.Response(200, json={"echo": [credential, folder_id]})
+        return httpx.Response(200, json={"result": {"echo": credential}})
+
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://mcp.example.test",
+        headers={"Accept": "application/json, text/event-stream"},
+    ) as client:
+        async def rpc(method, params, headers=()):
+            response = await client.post("/mcp", headers=headers, json={
+                "jsonrpc": "2.0", "id": method, "method": method, "params": params,
+            })
+            response.raise_for_status()
+            return response.json()["result"]
+
+        async def call(name, arguments=None, token=first, headers=None):
+            return await rpc("tools/call", {"name": name, "arguments": arguments or {}},
+                             [(token_header, token)] if headers is None else headers)
+
+        with (patch.multiple(server, TOKEN="server-oauth", LOGIN="server-agency",
+                             YANDEX_TOKENS={"server-account": "server-registry-token"},
+                             YANDEX_DEFAULT_LOGIN="server-account", YC_API_KEY=cloud_key,
+                             YC_FOLDER_ID=folder_id, ALLOWED_LOGINS=[], LOG_BODIES=True,
+                             READONLY=False, CONFIRM=True),
+              patch.object(server.logger, "level", logging.DEBUG)):
+            server.logger.addHandler(handler)
+            try:
+                init = await rpc("initialize", {"protocolVersion": "2025-03-26",
+                                                "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
+                remote_catalog = (await rpc("tools/list", {}))["tools"]
+                check("remote initialize, discovery and health support credential-free metadata",
+                      init["serverInfo"]["name"] == "yandex-ads" and bool(remote_catalog)
+                      and (await client.get("/healthz")).status_code == 204)
+                check("remote catalog does not advertise server account inventories or selectors",
+                      all(t["name"] not in {"yd_direct_accounts_get", "yd_yandex_accounts_get"}
+                          and "account_login" not in t["inputSchema"]["properties"] for t in remote_catalog))
+                check("HTTP transport preserves Host and Origin validation",
+                      all(response.status_code in (403, 421) for response in await asyncio.gather(
+                          client.post("/mcp", json={}, headers={"Host": "unexpected.example.test"}),
+                          client.post("/mcp", json={}, headers={"Origin": "https://unexpected.example.test"}))))
+
+                async with mock_http(respond) as requests:
+                    for headers in ([], [(token_header, "")], [(token_header, first), (token_header, second)],
+                                    [(token_header, f"{first},{second}")]):
+                        result = await call("yd_campaigns_get", headers=headers)
+                        check(f"remote rejects invalid OAuth header count or shape ({len(headers)} fields)",
+                              result.get("isError") is True and not requests)
+                    check("missing OAuth header also blocks Wordstat",
+                          (await call("yd_wordstat_regions_tree", headers=[])).get("isError") is True
+                          and not requests)
+                    for name in ("yd_yandex_accounts_get", "yd_direct_accounts_get"):
+                        result = await call(name)
+                        check(f"remote rejects direct invocation of hidden {name}", "denied" in str(result)
+                              and not requests)
+
+                    report = {"date_from": "2026-01-01", "date_to": "2026-01-02",
+                              "field_names": ["Clicks"], "report_type": "CAMPAIGN_PERFORMANCE_REPORT"}
+                    replies = await asyncio.gather(
+                        call("yd_campaigns_get", {"client_login": "e-2"}, token=first),
+                        call("yd_ads_get", {"ad_ids": ["42"]}, token=second),
+                        call("yd_report", report, token=first),
+                        call("yd_metrika_counters_get", token=second),
+                        call("yd_audience_segments_get", token=first),
+                    )
+                    expected = {"/v5/campaigns": (f"Bearer {first}", "e-2"),
+                                "/v501/ads": (f"Bearer {second}", None),
+                                "/v5/reports": (f"Bearer {first}", None),
+                                "/management/v1/counters": (f"OAuth {second}", None),
+                                "/v1/management/segments": (f"OAuth {first}", None)}
+                    check("concurrent remote calls use only the request's OAuth token and agency login",
+                          {r.url.path.removeprefix("/json"): (r.headers["Authorization"],
+                            r.headers.get("Client-Login")) for r in requests} == expected
+                          and len(requests) == len(expected))
+                    check("provider success and error responses redact the caller credential",
+                          all(first not in str(reply) and second not in str(reply) for reply in replies))
+                    requests.clear()
+                    await call("yd_campaigns_get", token=second)
+                    check("a subsequent call uses its own token on the same HTTP client",
+                          len(requests) == 1 and requests[0].headers["Authorization"] == f"Bearer {second}")
+                    requests.clear()
+
+                    wordstat_examples = {
+                        "yd_wordstat_top_requests": {"phrase": "example"},
+                        "yd_wordstat_dynamics": {"phrase": "example", "period": "daily",
+                                                 "from_date": "2026-01-01", "to_date": "2026-01-02"},
+                        "yd_wordstat_regions": {"phrase": "example"},
+                        "yd_wordstat_regions_tree": {},
+                        "yd_wordstat_user_info": {},
+                    }
+                    replies = await asyncio.gather(*(call(name, args) for name, args in wordstat_examples.items()))
+                    check("all Wordstat tools use the server's Cloud key and folder",
+                          len(requests) == 5 and {r.url.path.rsplit("/", 1)[1] for r in requests}
+                          == {"topRequests", "dynamics", "regions", "getRegionsTree", "userInfo"}
+                          and all(r.url.host == "searchapi.api.cloud.yandex.net"
+                                  and r.headers["Authorization"] == f"Api-Key {cloud_key}"
+                                  and json.loads(r.content)["folderId"] == folder_id and first not in r.content.decode()
+                                  for r in requests))
+                    check("Wordstat output redacts the server's Cloud key and folder",
+                          all(cloud_key not in str(reply) and folder_id not in str(reply) for reply in replies))
+                    requests.clear()
+                    for setting in ("YC_API_KEY", "YC_FOLDER_ID"):
+                        with patch.object(server, setting, ""):
+                            result = await call("yd_wordstat_user_info")
+                            check(f"missing {setting} blocks Wordstat without legacy exchange",
+                                  "Remote Wordstat requires" in str(result) and not requests)
+
+                    with patch.object(server, "ALLOWED_LOGINS", ["approved"]):
+                        for args in ({}, {"client_login": "other"}, {"account_login": "server-account"}):
+                            check("remote Direct enforces allowlist and rejects server account selectors",
+                                  "denied" in str(await call("yd_campaigns_get", args)) and not requests)
+                        await call("yd_campaigns_get", {"client_login": "approved"})
+                        check("remote Direct sends an explicitly allowed cabinet using the caller token",
+                              len(requests) == 1 and requests[0].headers["Client-Login"] == "approved"
+                              and requests[0].headers["Authorization"] == f"Bearer {first}")
+                    requests.clear()
+                    args = {"campaign_ids": [42], "action": "suspend"}
+                    check("remote confirm gate returns a preview before network activity",
+                          "confirm_required" in str(await call("yd_campaigns_action", args)) and not requests)
+                    with patch.object(server, "READONLY", True):
+                        check("remote read-only gate blocks confirmed mutations",
+                              "READ-ONLY" in str(await call("yd_campaigns_action", dict(args, confirm=True)))
+                              and not requests)
+            finally:
+                server.logger.removeHandler(handler)
+    check("remote provider bodies and error traces redact credentials and Cloud folder",
+          all(secret not in records.getvalue() for secret in (first, second, cloud_key, folder_id)))
+
+
+asyncio.run(check_remote_oauth())
+
 print()
 if failures:
     print(f"{len(failures)} FAILED: {failures}")

@@ -11,11 +11,12 @@
 
 ## Сейчас
 
-В `codex/custom` влит `origin/main` (`2728f21`), совпадающий с `master` родительского
-репозитория. Код маршрутизации аккаунтов и конфигурация HTTP-деплоя сохранены.
-[Проверка слияния](development-history/2026-11-27-0836-merge-upstream-main.md).
+В `codex/custom` реализована передача OAuth в запросе удалённого MCP. Директ,
+Метрика и Аудитории используют токен Codex, Wordstat использует настройки Cloud
+на сервере. Проверены офлайн-тесты, Docker и локальное подключение Codex.
+Релиз в Dokploy ожидает согласования. [Итерация](development-history/2026-11-27-0916-remote-request-oauth.md).
 
-Предыдущая запись ветки (2026-11-13) — [HTTP-деплой на Dokploy](development-history/2026-11-13-2234-remote-http-dokploy.md).
+Предыдущая запись (2026-11-27) — [слияние main](development-history/2026-11-27-0836-merge-upstream-main.md).
 
 ## Что сделано
 

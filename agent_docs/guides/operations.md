@@ -44,16 +44,17 @@ HTTP-сервис на Dokploy. Portainer-стека нет.
   Let's Encrypt, domainId `07YJHhPDevkTT4YcMvWe4`), порт 8765.
 - Источник: GitHub `rypMaH/yandex-ads-mcp`, ветка `codex/custom` (PR #1 смержен),
   сборка Dockerfile, финальный stage `production`. Автодеплой выключен.
-- Мост stdio→HTTP: `mcp-proxy==0.15.0` (`/mcp`, legacy `/sse`, `/healthz` → 204);
-  один дочерний процесс = один набор токенов, вторая реплика невозможна.
+- Для версии с OAuth из запроса Docker запускает `http_server.py`. `/mcp` работает
+  по Streamable HTTP без хранения сессий, `/healthz` отвечает 204. Старый образ
+  использует `mcp-proxy==0.15.0` и поддерживает `/sse`.
 - Несекретный env (задан через MCP): `PUBLIC_HOST=yandex.riddler.agency`,
   `YD_CONFIRM=true`, `YD_LOG_LEVEL=INFO`.
-- Секреты: только env-блок приложения в Dokploy UI (`YD_OAUTH_TOKEN` или
-  `YANDEX_TOKENS` + `YANDEX_DEFAULT_LOGIN`, опционально `YC_FOLDER_ID`/`YC_API_KEY`,
-  per-service токены). В чат, репозиторий и этот файл не попадают.
-- Редеплой: `application-deploy` (Dokploy MCP) или Deploy в UI; статус — `application-one`,
-  логи — `application-readLogs` / UI. Сессии stateful: каждый редеплой их обрывает,
-  клиент должен переинициализироваться.
+- В версии с OAuth из запроса Директ, Метрика и Аудитории берут токен из
+  `X-Yandex-OAuth-Token`. Wordstat требует `YC_API_KEY` и `YC_FOLDER_ID` в env-блоке
+  Dokploy. В чат, репозиторий и этот файл значения не попадают.
+- Редеплой: `application-deploy` (Dokploy MCP) или Deploy в UI. Статус — `application-one`,
+  логи — `application-readLogs` / UI. При переходе со старого образа перезапустите
+  MCP-подключение в Codex с новым заголовком.
 - Basic Auth: пользователи задаются в UI (Advanced → Security); после изменения —
   `application-reload` без пересборки. Basic Auth и `MCP_PROXY_AUTH_TOKEN` несовместимы
   (оба используют заголовок `Authorization`).
@@ -83,7 +84,7 @@ HTTP-сервис на Dokploy. Portainer-стека нет.
 | Симптом (что видно) | Причина | Правило на будущее |
 |---|---|---|
 | Windows: офлайн-тест зависает при первом `asyncio.run()` в sandbox | Цикл событий Windows создаёт локальную пару сокетов. В трассировке зависание видно в `socket._fallback_socketpair` | Запустить `.venv/Scripts/python.exe -B test_safety.py` с разрешённым loopback. Тесты используют заглушки и не обращаются к API Яндекса |
-| Wordstat отвечает ошибкой авторизации при валидном OAuth-токене | OAuth-токены, выпущенные после 2026-06-01, Yandex Cloud больше не меняет на IAM | Задавать `YC_API_KEY` сервисного аккаунта с ролью `search-api.executor` |
+| Wordstat отвечает ошибкой авторизации при валидном OAuth-токене | OAuth-токены, выпущенные после 2026-06-01, Yandex Cloud больше не меняет на IAM | Задавать `YC_API_KEY` с областью `yc.search-api.execute` для сервисного аккаунта с ролью `search-api.webSearch.user` |
 | `yd_audience_*` возвращают `403 access_denied` | В OAuth-приложении нет права «Яндекс Аудитории» | Добавить право на oauth.yandex.ru и **перевыпустить** токен |
 | Ретаргетинг на сегмент Аудиторий — ошибка 8800 «Объект не найден» | Директ ждёт `ExternalId = id + 2 000 000 000`, а не сырой id | Передавать `audience_segment_id`, кодировку добавляет инструмент |
 | Второй кабинет Директа не подключается через `Client-Login` | Кабинет самостоятельный (например субклиент eLama), агентского токена нет | `YD_DIRECT_TOKENS=логин:токен`, выбирать через `client_login` |
@@ -92,5 +93,5 @@ HTTP-сервис на Dokploy. Portainer-стека нет.
 | Облачная рутина (claude.ai routines): curl к api.github.com отвечает «GitHub access to this repository is not enabled for this session» | Облачная сессия проксирует GitHub API и открывает его только для репозиториев, подключённых к сессии; `add_repo` даёт лишь git-чтение | Для чужих публичных репозиториев из облака: данные веток — через `git ls-remote`, комментарии/issues чужих репо из облака недоступны — проверять локально |
 | Контейнер yandex-ads-mcp сразу завершается: `PUBLIC_HOST must be set` | CMD подставляет `${PUBLIC_HOST:?}` в `--allowed-host`; пустое значение дало бы невалидный authority и падение позже | Задавать `PUBLIC_HOST` в env приложения до первого деплоя; без секретов контейнер всё равно рестарт-лупит — env заполнять целиком |
 | Клиент получает `421 Invalid Host header` при верном домене | SDK сверяет Host точно либо по шаблону `host:*`; Traefik на 443 шлёт голый Host без порта | В `--allowed-host` передавать оба варианта: `host` и `host:*` |
-| Inspector/браузер получает `403 Invalid Origin header` на `/mcp` | Запрос с заголовком `Origin`, CORS по умолчанию запрещён | `--allow-origin=https://<host>` в CMD обёртки |
+| Inspector/браузер получает `403 Invalid Origin header` на `/mcp` | Допустимый Origin — `https://<PUBLIC_HOST>` | Проверить публичное имя в `PUBLIC_HOST` и Origin клиента |
 | Dokploy собирает образ не из того stage | Финальный stage Dockerfile не совпадает с `dockerBuildStage` | Финальный stage называть `production` (`FROM … AS production`) и указывать его в `application-saveBuildType` |

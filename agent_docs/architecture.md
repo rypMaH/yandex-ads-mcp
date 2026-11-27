@@ -20,6 +20,8 @@
 - `server.py` — конфиг из env (`YANDEX_TOKENS`, `YD_DIRECT_TOKENS`), защитная обвязка
   (read-only, confirm, `YD_ALLOWED_LOGINS`, маршруты Директа через `contextvars`, retry/backoff,
   учёт очков `Units`), инструменты Директа и Wordstat, регистрация модулей, точка входа `main_sync`.
+- `http_server.py` — Streamable HTTP без хранения сессий. Передаёт OAuth из
+  `X-Yandex-OAuth-Token` в контекст вызова. TLS и Basic Auth обеспечивает Dokploy.
 - `tools_direct_extra.py` — дополнительные инструменты Директа (ключевые фразы, ретаргетинг,
   аудитории и пр.) и `annotate_partial()` — разбор per-item ошибок в `_partial_success`.
 - `tools_metrika.py` — инструменты Метрики (`METRIKA_TOOLS`, `register_metrika_handlers`).
@@ -42,6 +44,9 @@
 4. `yd_yandex_accounts_get` доступен при `YANDEX_TOKENS`. Список настроенных аккаунтов не
    требует HTTP. Проверка одного аккаунта выполняет до трёх параллельных запросов с единым
    сроком в пять секунд. Просроченные запросы отменяются, завершённые сохраняют свой статус.
+5. Удалённые инструменты требуют токен из заголовка текущего запроса. Директ, Метрика
+   и Аудитории используют этот токен. Wordstat использует серверные `YC_API_KEY`
+   и `YC_FOLDER_ID`. Удалённый каталог скрывает списки аккаунтов из окружения.
 
 ## Технологии и зависимости
 

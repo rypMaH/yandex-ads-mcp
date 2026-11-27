@@ -10,6 +10,7 @@ import sys
 import json
 import asyncio
 import logging
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from unicodedata import category
 
@@ -140,10 +141,12 @@ set_direct_tokens(DIRECT_TOKENS)
 
 server = Server("yandex-ads")
 _iam_token_cache = {"token": "", "expires": 0}
+_request_oauth = ContextVar("request_oauth", default=None)
 
 
 def _credentials():
-    return (TOKEN, METRIKA_TOKEN, AUDIENCE_TOKEN, YC_API_KEY, _iam_token_cache["token"],
+    return (_request_oauth.get(), TOKEN, METRIKA_TOKEN, AUDIENCE_TOKEN, YC_API_KEY, YC_FOLDER_ID,
+            _iam_token_cache["token"],
             tools_direct_extra._iam_cache["token"], *DIRECT_TOKENS.values(), *YANDEX_TOKENS.values())
 
 
@@ -1272,18 +1275,20 @@ TOOLS = [
 ]
 
 
-def _augment_schema(tool: Tool) -> Tool:
+def _augment_schema(tool: Tool, *, remote: bool = False) -> Tool:
     """Advertise the account selectors and safety controls supported by this tool."""
     schema = json.loads(json.dumps(tool.inputSchema or {"type": "object", "properties": {}}))
     props = schema.setdefault("properties", {})
     if _is_direct(tool.name):
         props.setdefault("client_login", {
             "type": "string",
-            "description": "Optional. Select the Direct cabinet for this call: a login listed in "
+            "description": "Select an agency sub-client with Client-Login. Required when "
+                           "YD_ALLOWED_LOGINS is configured." if remote else
+                           "Optional. Select the Direct cabinet for this call: a login listed in "
                            "YD_DIRECT_TOKENS uses its own token; any other login is sent as "
                            "Client-Login (agency sub-client).",
         })
-    if YANDEX_TOKENS and _supports_account_selection(tool.name):
+    if not remote and YANDEX_TOKENS and _supports_account_selection(tool.name):
         props["account_login"] = {
             "type": "string",
             "description": "Choose an account by its configured login. Supply either "
@@ -1298,8 +1303,10 @@ def _augment_schema(tool: Tool) -> Tool:
 
 
 @server.list_tools()
-async def list_tools():
+async def list_tools(*, remote: bool = False):
     tools = TOOLS + METRIKA_TOOLS + EXTRA_DIRECT_TOOLS + AUDIENCE_TOOLS
+    if remote:
+        return [_augment_schema(tool, remote=True) for tool in tools if tool.name != _DIRECT_INVENTORY]
     if YANDEX_TOKENS:
         tools.append(_DISCOVERY_TOOL)
     return [_augment_schema(t) for t in tools]
@@ -1320,6 +1327,10 @@ async def call_tool(name: str, arguments: dict):
     # 1) read-only mode
     if mutating and READONLY:
         return _deny(f"Tool '{name}' is blocked: server runs in READ-ONLY mode (YD_READONLY=true).")
+
+    request_oauth = _request_oauth.get()
+    if request_oauth is not None and name in (_YANDEX_DISCOVERY, _DIRECT_INVENTORY):
+        return _deny("Configured account inventories are only available over local stdio.")
 
     if name == _YANDEX_DISCOVERY:
         if not YANDEX_TOKENS:
@@ -1342,7 +1353,7 @@ async def call_tool(name: str, arguments: dict):
     client_login = arguments.pop("client_login", None)
     confirm = bool(arguments.pop("confirm", False))
     if has_account:
-        if not YANDEX_TOKENS or not _supports_account_selection(name):
+        if request_oauth is not None or not YANDEX_TOKENS or not _supports_account_selection(name):
             return _deny("This tool does not support account_login with the current configuration.")
         if direct and has_client:
             return _deny("Supply either account_login or client_login, not both.")
@@ -1355,14 +1366,21 @@ async def call_tool(name: str, arguments: dict):
     if direct and has_client and client_login is None:
         client_login = ""
 
-    try:
-        auth = _resolve_auth(name, account_login, client_login)
-    except ValueError as exc:
-        return _deny(str(exc))
+    if request_oauth is not None:
+        if name.startswith("yd_wordstat") and not (YC_API_KEY and YC_FOLDER_ID):
+            return _result({"error": "Remote Wordstat requires YC_API_KEY and YC_FOLDER_ID on the server."})
+        login = (client_login or "") if direct else ""
+        auth = _ResolvedAuth(request_oauth, direct_target_login=login, client_login_header=login)
+    else:
+        try:
+            auth = _resolve_auth(name, account_login, client_login)
+        except ValueError as exc:
+            return _deny(str(exc))
 
     # Check the effective cabinet even for a route without a Client-Login header.
     effective_login = auth.direct_target_login if direct and auth else client_login or LOGIN
-    if (direct and name != _DIRECT_INVENTORY and ALLOWED_LOGINS and effective_login
+    if (direct and name != _DIRECT_INVENTORY and ALLOWED_LOGINS
+            and (effective_login or request_oauth is not None)
             and effective_login not in ALLOWED_LOGINS):
         return _deny("The selected Direct login is not in the YD_ALLOWED_LOGINS whitelist.")
 
@@ -1491,6 +1509,8 @@ async def _dispatch(name: str, arguments: dict, auth: _ResolvedAuth | None):
                 return await _handle_wordstat_regions(client, arguments)
             elif name == "yd_wordstat_regions_tree":
                 return await _handle_wordstat_regions_tree(client, arguments)
+            elif name == "yd_wordstat_user_info" and _request_oauth.get() is not None:
+                return _result(await _wordstat_request(client, "/userInfo", {}))
             elif name in _extra_dispatch:
                 return await _extra_dispatch[name](client, arguments, _extra_config)
             elif name in _metrika_dispatch:

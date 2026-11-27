@@ -58,58 +58,49 @@ cp .env.example .env
 
 ## Удалённый доступ (Docker / Dokploy)
 
-Сервер работает по stdio; для удалённого подключения Docker-образ оборачивает его в HTTP через [mcp-proxy](https://pypi.org/project/mcp-proxy/). Один контейнер = один процесс сервера = один набор токенов; несколько кабинетов — через `YANDEX_TOKENS` / `YD_DIRECT_TOKENS` и выбор логина в вызове.
+Docker-образ обслуживает MCP по Streamable HTTP. Каждый вызов инструмента требует заголовок
+`X-Yandex-OAuth-Token`. Директ, Метрика и Аудитории используют токен текущего запроса.
+Wordstat использует `YC_API_KEY` и `YC_FOLDER_ID` из окружения сервера.
 
 ### Сборка и запуск
 
 ```bash
 docker build -t yandex-ads-mcp .
-docker run -d --name yandex-ads-mcp -p 8765:8765 \
+docker run -d --name yandex-ads-mcp -p 127.0.0.1:8765:8765 \
   -e PUBLIC_HOST=mcp.example.com \
-  -e YD_OAUTH_TOKEN=YOUR_TOKEN \
   -e YD_CONFIRM=true \
   yandex-ads-mcp
 ```
 
-- `PUBLIC_HOST` — публичное имя хоста без схемы. Читается обёрткой mcp-proxy (списки разрешённых `Host`/`Origin`), а не `server.py`; без неё контейнер сразу завершается.
-- Эндпоинты: `/mcp` (streamable HTTP), `/sse` (legacy SSE), `/healthz` (проверка живости, отвечает `204`).
-- Токены и защитные переменные — те же, что в таблице «Переменные окружения»; передаются через `-e` или env-блок хостинга.
+- `PUBLIC_HOST` — обязательное публичное имя хоста без схемы. Ограничивает `Host` и `Origin`.
+- `/mcp` обслуживает Streamable HTTP, `/healthz` отвечает `204`. Клиентам, использовавшим
+  `/sse`, нужно переключиться на `/mcp`.
+- Для Wordstat добавьте `YC_API_KEY` и `YC_FOLDER_ID` в окружение контейнера.
 
 ### Публикация за TLS и Basic Auth
 
-Контейнер слушает обычный HTTP без аутентификации — выставляйте его только за reverse proxy с TLS и Basic Auth (например, Dokploy: домен + Let's Encrypt + Basic Auth в настройках приложения). Клиенты передают заголовок `Authorization: Basic <base64(логин:пароль)>`.
+Опубликуйте контейнер через reverse proxy с TLS и Basic Auth, например через настройки
+домена и Basic Auth в Dokploy. Basic Auth защищает сам MCP, в том числе Wordstat.
 
-Claude Code:
+В `~/.codex/config.toml`:
 
-```bash
-claude mcp add --transport http yandex-ads https://mcp.example.com/mcp \
-  --header "Authorization: Basic <base64(логин:пароль)>"
+```toml
+[mcp_servers.yandex_ads]
+url = "https://mcp.example.com/mcp"
+
+[mcp_servers.yandex_ads.env_http_headers]
+Authorization = "YANDEX_ADS_MCP_BASIC_AUTH"
+"X-Yandex-OAuth-Token" = "YANDEX_OAUTH_TOKEN"
 ```
 
-Cursor / Codex / любой HTTP-клиент:
-
-```json
-{
-  "yandex-ads": {
-    "type": "http",
-    "url": "https://mcp.example.com/mcp",
-    "headers": { "Authorization": "Basic <base64(логин:пароль)>" }
-  }
-}
-```
-
-Claude Desktop (умеет только stdio) — через мост `mcp-remote`:
-
-```json
-{
-  "yandex-ads": {
-    "command": "npx",
-    "args": ["mcp-remote", "https://mcp.example.com/mcp", "--header", "Authorization: Basic <base64(логин:пароль)>"]
-  }
-}
-```
-
-> **Один эндпоинт — один набор токенов.** Все подключённые клиенты работают с одними и теми же кабинетами. Для боевого доступа включайте `YD_CONFIRM=true` (или `YD_READONLY=true`) и ограничивайте `YD_ALLOWED_LOGINS`. Токены храните только в переменных окружения хостинга (в Dokploy — env-блок приложения), не в образе и не в репозитории.
+Задайте в окружении Codex `YANDEX_ADS_MCP_BASIC_AUTH` со значением
+`Basic <base64(логин:пароль)>` и `YANDEX_OAUTH_TOKEN` с токеном Яндекса.
+При отсутствии OAuth-заголовка вызов инструмента отклоняется. Wordstat требует
+заголовок, а запрос к Yandex Cloud выполняет с серверным ключом и каталогом.
+Списки аккаунтов из настроек сервера доступны в локальном stdio.
+При настроенном `YD_ALLOWED_LOGINS` удалённый вызов Директа требует явно указать
+разрешённый `client_login`. Для боевого доступа используйте `YD_CONFIRM=true`
+или `YD_READONLY=true`.
 
 ---
 
@@ -123,7 +114,7 @@ Claude Desktop (умеет только stdio) — через мост `mcp-remo
 
 #### Шаг 1: Создать OAuth-приложение
 
-1. Зайдите на https://oauth.yandex.ru/
+1. Откройте [Яндекс OAuth](https://oauth.yandex.ru/).
 2. Нажмите **"Зарегистрировать новое приложение"**
 3. Redirect URI: выберите **"Подставить URL для разработки"** (`https://oauth.yandex.ru/verification_code`)
 4. В разделе **"Доступ к данным"** отметьте:
@@ -133,7 +124,7 @@ Claude Desktop (умеет только stdio) — через мост `mcp-remo
    - **Яндекс Cloud** → `cloud:auth` (для Wordstat API)
 5. Сохраните — запомните **Client ID**
 
-> Если приложение уже создано без прав Аудиторий — отредактируйте его на https://oauth.yandex.ru/, добавьте доступ к Яндекс Аудиториям и получите новый токен (шаг 2). Без этого инструменты `yd_audience_*` возвращают `403 access_denied`.
+> Если приложение уже создано без прав Аудиторий, откройте его в [Яндекс OAuth](https://oauth.yandex.ru/), добавьте доступ к Яндекс Аудиториям и получите новый токен (шаг 2). Без этого инструменты `yd_audience_*` возвращают `403 access_denied`.
 
 #### Шаг 2: Получить токен
 
@@ -159,7 +150,7 @@ Wordstat API работает через Yandex Cloud. Нужен **платёж
 
 #### Шаг 1: Зарегистрироваться в Yandex Cloud
 
-1. Зайдите на https://console.yandex.cloud/
+1. Откройте [консоль Yandex Cloud](https://console.yandex.cloud/).
 2. Создайте **платёжный аккаунт** (привяжите карту)
 
 #### Шаг 2: Получить Folder ID
@@ -167,14 +158,11 @@ Wordstat API работает через Yandex Cloud. Нужен **платёж
 1. В консоли Cloud → выберите каталог (обычно `default`)
 2. Скопируйте **ID каталога** (формат: `b1gxxxxxxxxxx`)
 
-#### Шаг 3: Назначить роль
+#### Шаг 3: Создать API-ключ
 
-1. Перейдите в каталог → **"Права доступа"**
-2. Назначьте своему пользователю роль `search-api.executor`
-
-#### Шаг 4: Убедиться что OAuth-токен имеет scope `cloud:auth`
-
-Если при создании приложения не добавляли Yandex Cloud — отредактируйте приложение на https://oauth.yandex.ru/ → добавьте `cloud:auth` → получите новый токен.
+Создайте сервисный аккаунт с ролью `search-api.webSearch.user` на выбранном
+каталоге и выпустите API-ключ с областью `yc.search-api.execute`. Добавьте ключ
+и ID каталога в окружение MCP-сервера. [Инструкция Yandex Cloud](https://aistudio.yandex.ru/en/docs/search-api/operations/wordstat-gettop)
 
 ---
 
@@ -182,11 +170,11 @@ Wordstat API работает через Yandex Cloud. Нужен **платёж
 
 | Переменная | Обязательна | Описание |
 |-----------|-------------|----------|
-| `YD_OAUTH_TOKEN` | Для запуска без `YANDEX_TOKENS` | OAuth-токен с правами `direct:api`, `metrika:read`, `metrika:write`, `cloud:auth` и доступом к Яндекс Аудиториям |
+| `YD_OAUTH_TOKEN` | Для локального stdio без `YANDEX_TOKENS` | OAuth-токен с правами `direct:api`, `metrika:read`, `metrika:write` и доступом к Яндекс Аудиториям |
 | `YD_METRIKA_TOKEN` | Нет | Отдельный токен для Метрики (мульти-аккаунт). Пусто = `YD_OAUTH_TOKEN` |
 | `YD_AUDIENCE_TOKEN` | Нет | Отдельный токен для Аудиторий (мульти-аккаунт). Пусто = `YD_OAUTH_TOKEN` |
 | `YC_FOLDER_ID` | Для Wordstat | ID каталога Yandex Cloud |
-| `YC_API_KEY` | Для Wordstat | API-ключ сервисного аккаунта (роль `search-api.executor`). **Обязателен для OAuth-токенов, выпущенных после 01.06.2026** — Яндекс Облако больше не меняет их на IAM. Пусто = старый обмен OAuth→IAM |
+| `YC_API_KEY` | Для удалённого Wordstat | API-ключ сервисного аккаунта с областью `yc.search-api.execute` и ролью `search-api.webSearch.user` на каталоге. В локальном stdio пустое значение сохраняет старый обмен OAuth→IAM для подходящих токенов, выпущенных до 01.06.2026 |
 | `YD_SANDBOX` | Нет | `true` для тестового режима Директа (sandbox) |
 | `YD_LOGIN` | Нет | Логин клиента по умолчанию (для агентских аккаунтов или кабинета из `YD_DIRECT_TOKENS`) |
 | `YD_DIRECT_TOKENS` | Нет | Дополнительные кабинеты Директа: `логин:токен,логин2:токен2`. Кабинет выбирается аргументом `client_login`; для таких логинов используется их токен и **не** шлётся `Client-Login` |
