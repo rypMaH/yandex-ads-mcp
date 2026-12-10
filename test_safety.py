@@ -966,7 +966,17 @@ async def check_remote_oauth():
     from http_server import create_app
 
     print("== remote HTTP OAuth ==")
-    app = create_app("mcp.example.test")
+    for blank in ("", "   "):
+        try:
+            create_app("mcp.example.test", blank)
+            failed_blank = False
+        except ValueError:
+            failed_blank = True
+        check(f"create_app fails closed on blank MCP_AUTH_TOKEN ({blank!r})", failed_blank)
+
+    auth_token = "gateway-bearer-token"
+    auth_header = ("Authorization", f"Bearer {auth_token}")
+    app = create_app("mcp.example.test", auth_token)
     token_header = "X-Yandex-OAuth-Token"
     first, second = "caller-first", "caller-second"
     cloud_key, folder_id = "server-cloud-key", "server-cloud-folder"
@@ -990,7 +1000,8 @@ async def check_remote_oauth():
         headers={"Accept": "application/json, text/event-stream"},
     ) as client:
         async def rpc(method, params, headers=()):
-            response = await client.post("/mcp", headers=headers, json={
+            merged = [auth_header, *headers]
+            response = await client.post("/mcp", headers=merged, json={
                 "jsonrpc": "2.0", "id": method, "method": method, "params": params,
             })
             response.raise_for_status()
@@ -1008,6 +1019,31 @@ async def check_remote_oauth():
               patch.object(server.logger, "level", logging.DEBUG)):
             server.logger.addHandler(handler)
             try:
+                async with mock_http(respond) as auth_requests:
+                    bad_auth_responses = await asyncio.gather(
+                        client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}),
+                        client.get("/mcp"),
+                        client.delete("/mcp"),
+                        client.post("/mcp", json={}, headers=[("Authorization", "Bearer wrong-token")]),
+                        client.post("/mcp", json={}, headers=[("Authorization", "Basic dXNlcjpwYXNz")]),
+                        client.post("/mcp", json={}, headers=[("Authorization", f"Bearer {auth_token} extra")]),
+                        client.post("/mcp", json={}, headers=[auth_header, auth_header]),
+                    )
+                    check("remote /mcp rejects missing, wrong, malformed, or duplicate Bearer auth with 401",
+                          all(r.status_code == 401 and r.headers.get("www-authenticate") == "Bearer"
+                              and auth_token not in r.text for r in bad_auth_responses)
+                          and not auth_requests)
+
+                lower_init = await client.post(
+                    "/mcp",
+                    headers=[("Authorization", f"bearer {auth_token}")],
+                    json={"jsonrpc": "2.0", "id": "init-lower", "method": "initialize",
+                          "params": {"protocolVersion": "2025-03-26", "capabilities": {},
+                                     "clientInfo": {"name": "test", "version": "1"}}},
+                )
+                check("remote /mcp accepts case-insensitive Bearer scheme",
+                      lower_init.status_code == 200 and lower_init.json()["result"]["serverInfo"]["name"] == "yandex-ads")
+
                 init = await rpc("initialize", {"protocolVersion": "2025-03-26",
                                                 "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
                 remote_catalog = (await rpc("tools/list", {}))["tools"]
@@ -1019,8 +1055,8 @@ async def check_remote_oauth():
                           and "account_login" not in t["inputSchema"]["properties"] for t in remote_catalog))
                 check("HTTP transport preserves Host and Origin validation",
                       all(response.status_code in (403, 421) for response in await asyncio.gather(
-                          client.post("/mcp", json={}, headers={"Host": "unexpected.example.test"}),
-                          client.post("/mcp", json={}, headers={"Origin": "https://unexpected.example.test"}))))
+                          client.post("/mcp", json={}, headers=[auth_header, ("Host", "unexpected.example.test")]),
+                          client.post("/mcp", json={}, headers=[auth_header, ("Origin", "https://unexpected.example.test")]))))
 
                 async with mock_http(respond) as requests:
                     for headers in ([], [(token_header, "")], [(token_header, first), (token_header, second)],
